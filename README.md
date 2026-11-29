@@ -5,9 +5,9 @@ Automations-Blueprints für Home Assistant. Import per Klick auf den Button oder
 
 ## 📡 Sensor-Wächter
 
-Version 1.2.0 · benötigt Home Assistant 2024.10 oder neuer
+Version 1.3.0 · benötigt Home Assistant 2024.10 oder neuer
 
-Meldet Geräte, deren Sensoren seit einer einstellbaren Zeit nichts mehr gesendet haben – auch wenn der angezeigte Wert noch plausibel aussieht (Prüfung über `last_reported`). Auswahl über Geräte, Labels oder einzelne Entitäten; neu verstummte Geräte werden trotz Ruhezeit sofort gemeldet.
+Meldet Geräte, deren Sensoren seit einer einstellbaren Zeit nichts mehr gesendet haben – auch wenn der angezeigte Wert noch plausibel aussieht (Prüfung über `last_reported`). Auswahl über Geräte, Labels oder einzelne Entitäten; neu verstummte Geräte werden trotz Ruhezeit sofort gemeldet. Nicht verfügbare Geräte werden sofort gemeldet, Geräte, die nur bei Ereignissen senden (Bewegungsmelder, Kontakte), bekommen ein eigenes, längeres maximales Alter.
 
 [![Blueprint importieren](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Ftobias-irlinger%2Ftobi_homeassistant_blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsensor_watchdog.yaml)
 

@@ -1,9 +1,16 @@
 # =====================================================================
 #  Sensor-Wächter (veraltete Werte)
-#  Version: 1.2.0
-#  Stand:   2026-10-11
+#  Version: 1.3.0
+#  Stand:   2026-11-29
 # ---------------------------------------------------------------------
 #  Änderungshistorie
+#  1.3.0  2026-11-29  Neu: Geräte, die nur bei Ereignissen senden
+#                     (Bewegungsmelder, Kontakte), mit eigenem
+#                     maximalem Alter. "unavailable"/"unknown" zählen
+#                     nicht mehr als Lebenszeichen: Bisher setzte der
+#                     Wechsel auf "nicht verfügbar" (und jeder Neustart)
+#                     die Uhr zurück. Geräte, deren Entitäten alle
+#                     nicht verfügbar sind, werden sofort gemeldet.
 #  1.2.0  2026-10-11  Aufbau und Beschreibung wie die übrigen Blueprints
 #                     (Abschnitte, Hilfetexte, Pflichtfeld-Kennzeichnung).
 #                     Neu: Auswahl über Labels, ausgenommene Entitäten,
@@ -29,7 +36,7 @@ blueprint:
   name: "\U0001F4E1 Sensor-Wächter"
   description: |
     # 📡 Sensor-Wächter
-    **Version: 1.2.0** – 2026-10-11
+    **Version: 1.3.0** – 2026-11-29
 
     Meldet Geräte, die keine Daten mehr liefern – auch dann, wenn sie
     weiterhin einen plausiblen Wert anzeigen.
@@ -47,13 +54,23 @@ blueprint:
     Es erscheint in der Meldung genau einmal, auch wenn es Temperatur,
     Feuchte und Batterie liefert.
 
+    **Nicht verfügbar:** Die Zustände `unavailable` und `unknown` zählen
+    nicht als Lebenszeichen. Sind **alle** Sensor-Entitäten eines Geräts
+    nicht verfügbar, wird es sofort gemeldet – unabhängig vom maximalen
+    Alter.
+
+    **Ereignis-Geräte:** Bewegungsmelder oder Kontakte senden oft nur,
+    wenn sich etwas tut. Für sie gilt ein eigenes, längeres maximales
+    Alter, damit ein ruhiges Wochenende keinen Fehlalarm auslöst.
+
     **Ruhezeit:** Nach einer Meldung wird für die eingestellte Dauer nicht
     erneut gemeldet. Verstummt in dieser Zeit ein **weiteres** Gerät, wird
     sofort gemeldet.
 
     **Nach einem Neustart** setzt Home Assistant alle Zeitstempel neu. Ein
     Gerät, das schon vorher ausgefallen war, wird deshalb erst nach Ablauf
-    des maximalen Alters (gerechnet ab dem Neustart) erkannt.
+    des maximalen Alters (gerechnet ab dem Neustart) erkannt – es sei
+    denn, es ist nicht verfügbar; dann wird es sofort gemeldet.
     </details>
 
     <details>
@@ -88,6 +105,21 @@ blueprint:
             Geräte, die überwacht werden sollen. Die Auswahl ist auf Geräte
             mit Sensor-Entitäten beschränkt. Jedes Gerät wird als Ganzes
             geprüft und in der Meldung einmal aufgeführt.
+          default: []
+          selector:
+            device:
+              multiple: true
+              entity:
+                - domain:
+                    - sensor
+                    - binary_sensor
+        event_devices:
+          name: Geräte, die nur bei Ereignissen senden
+          description: >
+            Zum Beispiel Bewegungsmelder oder Tür-/Fensterkontakte, die nur
+            bei einer Änderung funken. Für sie gilt das maximale Alter für
+            Ereignis-Geräte (Abschnitt Prüfung). Steht ein Gerät auch unter
+            Geräte, gilt diese Einstellung.
           default: []
           selector:
             device:
@@ -150,6 +182,19 @@ blueprint:
             Standard = 6 Stunden
           default:
             hours: 6
+          selector:
+            duration:
+        event_max_age:
+          name: Maximales Alter für Ereignis-Geräte
+          description: >
+            Ab wann ein Gerät aus „Geräte, die nur bei Ereignissen senden“
+            als stumm gilt. So lange darf es ohne Ereignis bleiben, etwa
+            übers Wochenende oder im Urlaub.
+
+
+            Standard = 72 Stunden
+          default:
+            hours: 72
           selector:
             duration:
         check_interval:
@@ -216,10 +261,12 @@ max_exceeded: silent
 
 variables:
   devices: !input watched_devices
+  event_devices: !input event_devices
   labels: !input watched_labels
   extra_entities: !input watched_entities
   excluded: !input excluded_entities
   max_age: !input max_age
+  event_max_age: !input event_max_age
   quiet: !input quiet_after_notify
 
   max_seconds: >
@@ -227,6 +274,12 @@ variables:
      + (max_age.hours | default(0) | int) * 3600
      + (max_age.minutes | default(0) | int) * 60
      + (max_age.seconds | default(0) | int) }}
+
+  event_seconds: >
+    {{ (event_max_age.days | default(0) | int) * 86400
+     + (event_max_age.hours | default(0) | int) * 3600
+     + (event_max_age.minutes | default(0) | int) * 60
+     + (event_max_age.seconds | default(0) | int) }}
 
   quiet_seconds: >
     {{ (quiet.days | default(0) | int) * 86400
@@ -246,7 +299,7 @@ variables:
   # ausgenommenen. Doppelte fallen durch unique() heraus.
   candidates: >
     {% set ns = namespace(l=[]) %}
-    {% for d in devices %}
+    {% for d in (devices | list) + (event_devices | list) %}
       {% set ns.l = ns.l + (device_entities(d) | list) %}
     {% endfor %}
     {% for lb in labels %}
@@ -262,7 +315,10 @@ variables:
        | unique | list }}
 
   # Gruppierung: Geräte-ID als Schlüssel, Entitäten ohne Gerät bilden
-  # ihre eigene Gruppe. Je Gruppe zählt die jüngste Meldung.
+  # ihre eigene Gruppe. Je Gruppe zählt die jüngste Meldung einer
+  # verfügbaren Entität; "unavailable"/"unknown" sind kein Lebenszeichen.
+  # Ist keine Entität verfügbar, wird das Gerät sofort gemeldet; das
+  # Alter zeigt dann, seit wann es nicht verfügbar ist.
   stale_entries: >
     {% set ns = namespace(keys=[], out=[]) %}
     {% for e in candidates %}
@@ -272,37 +328,46 @@ variables:
       {% endif %}
     {% endfor %}
     {% for k in ns.keys %}
-      {% set grp = namespace(ages=[], available=false) %}
+      {% set grp = namespace(all_ages=[], ages=[]) %}
       {% for e in candidates if (device_id(e) or e) == k and states[e] is not none %}
-        {% set grp.ages = grp.ages
-             + [(now() - states[e].last_reported).total_seconds()] %}
+        {% set age = (now() - states[e].last_reported).total_seconds() %}
+        {% set grp.all_ages = grp.all_ages + [age] %}
         {% if states[e].state not in ['unavailable', 'unknown'] %}
-          {% set grp.available = true %}
+          {% set grp.ages = grp.ages + [age] %}
         {% endif %}
       {% endfor %}
-      {% if grp.ages | count > 0 and (grp.ages | min) > (max_seconds | int) %}
+      {% set limit = (event_seconds if k in (event_devices | list)
+                      else max_seconds) | int %}
+      {% set unavailable = grp.all_ages | count > 0 and grp.ages | count == 0 %}
+      {% if unavailable or (grp.ages | count > 0 and (grp.ages | min) > limit) %}
         {% set label = device_attr(k, 'name_by_user')
                        or device_attr(k, 'name')
                        or (states[k].name if states[k] is not none else k) %}
         {% set ns.out = ns.out + [{
              'name': label,
-             'age': grp.ages | min | int,
-             'unavailable': not grp.available }] %}
+             'age': (grp.all_ages if unavailable else grp.ages) | min | int,
+             'limit': 0 if unavailable else limit,
+             'unavailable': unavailable }] %}
       {% endif %}
     {% endfor %}
     {{ ns.out | sort(attribute='age', reverse=true) | list }}
 
   stale_count: "{{ stale_entries | count }}"
 
-  # Verstummt nach der letzten Meldung: stumm seit (jetzt - Alter + Maximum),
-  # also neu, wenn Alter < (Zeit seit letzter Meldung + Maximum).
+  # Verstummt nach der letzten Meldung: stumm seit (jetzt - Alter + Grenze),
+  # also neu, wenn Alter - Grenze < Zeit seit letzter Meldung. Die Grenze
+  # ist je Eintrag gespeichert (normales oder Ereignis-Maximum, 0 bei
+  # "nicht verfügbar").
   new_count: >
     {% if (last_notified_ago | float) < 0 %}
       {{ stale_entries | count }}
     {% else %}
-      {{ stale_entries
-         | selectattr('age', 'lt', (last_notified_ago | float) + (max_seconds | int))
-         | list | count }}
+      {% set ns = namespace(n=0) %}
+      {% for s in stale_entries
+           if s.age - s.limit < (last_notified_ago | float) %}
+        {% set ns.n = ns.n + 1 %}
+      {% endfor %}
+      {{ ns.n }}
     {% endif %}
 
   stale_list: >
