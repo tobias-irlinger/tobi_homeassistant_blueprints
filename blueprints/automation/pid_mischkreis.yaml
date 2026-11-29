@@ -1,10 +1,16 @@
 blueprint:
-  name: PID Mischkreisregelung für Kachelofen-Pufferspeicher v5.3
+  name: PID Mischkreisregelung für Kachelofen-Pufferspeicher v5.4
   description: 'Regelt die Vorlauftemperatur mit echter PID-Steuerung (P+I+D). Optimiert
     für Pufferspeicher-Systeme.
 
 
-    **Version:** 5.3 | **Benötigt:** 3 Number-Helper + Optional 1 Text-Helper
+    **Version:** 5.4 | **Benötigt:** 3 Number-Helper + Optional 1 Text-Helper
+
+
+    **Änderungen v5.4:**
+
+    - Heizkurve hat Vorrang vor der Sollwert-Entity, wenn sie aktiv ist und die
+    Außentemperatur gültig ist; sonst greifen Entity bzw. fester Wert als Rückfall
 
 
     **Änderungen v5.3:**
@@ -152,14 +158,17 @@ blueprint:
       collapsed: true
       description: "**\U0001F321️ Ziel-Vorlauftemperatur festlegen**\n\n**Option 1:**
         Feste Temperatur (Standard)\n**Option 2:** Input Number Helper für UI-Steuerung\n**Option
-        3:** Heizkurve aktivieren (siehe unten)\n\n**\U0001F6E1️ Sicherheitsgrenzen:**\n•
+        3:** Heizkurve aktivieren (siehe unten)\n\n**Vorrang:** Heizkurve (wenn aktiv
+        und Außentemperatur gültig) → Input Number → feste Temperatur. Ohne gültige
+        Außentemperatur greift automatisch die nächste Option.\n\n**\U0001F6E1️ Sicherheitsgrenzen:**\n•
         Max. Vorlauf: Notabschaltung bei Überschreitung\n• Min. Vorlauf: Frostschutz
         bei Unterschreitung\n• Min. Puffer: Ventil schließt wenn Puffer zu kalt\n"
       input:
         target_flow_temp:
           name: Ziel-Vorlauftemperatur
           description: Gewünschte Vorlauftemperatur (kann auch Input Number sein für
-            UI-Steuerung)
+            UI-Steuerung). Bei aktiver Heizkurve nur Rückfallwert, wenn die Außentemperatur
+            fehlt.
           default: []
           selector:
             entity:
@@ -171,7 +180,8 @@ blueprint:
               reorder: false
         target_flow_temp_static:
           name: Statische Vorlauftemperatur (Fallback)
-          description: Fester Wert wenn keine Entity gewählt wurde
+          description: Fester Wert, wenn weder Heizkurve noch Entity einen Sollwert
+            liefern
           default: 45
           selector:
             number:
@@ -600,10 +610,15 @@ variables:
     \     {% set slope = (heating_curve_20_plus - heating_curve_0) / 20 %}\n      {{
     heating_curve_0 + slope * temp_out }}\n    {% endif %}\n  {% endif %}\n{% else
     %}\n  {{ none }}\n{% endif %}\n"
-  target_flow_temp: "{% if has_target_entity %}\n  {{ states(target_flow_temp_entity)
-    | float(target_flow_temp_static) }}\n{% elif target_temp_from_curve is not none
-    and target_temp_from_curve != 'None' %}\n  {{ target_temp_from_curve | float }}\n{%
-    else %}\n  {{ target_flow_temp_static }}\n{% endif %}\n"
+  # Vorrang: Heizkurve (wenn aktiv und Außentemperatur gültig) > Sollwert-Entity >
+  # statischer Wert. Fällt der Außenfühler aus, greift die Entity bzw. der feste Wert.
+  outside_temp_valid: '{{ has_outside_temp and is_number(states(outside_temp_sensor))
+    }}'
+  target_flow_temp: "{% if enable_heating_curve and outside_temp_valid and target_temp_from_curve
+    is not none and target_temp_from_curve != 'None' %}\n  {{ target_temp_from_curve
+    | float }}\n{% elif has_target_entity %}\n  {{ states(target_flow_temp_entity)
+    | float(target_flow_temp_static) }}\n{% else %}\n  {{ target_flow_temp_static
+    }}\n{% endif %}\n"
   is_manual_mode: '{{ has_manual_mode and is_state(manual_mode, ''on'') }}'
   buffer_temp_ok: '{{ current_buffer_temp >= min_buffer_temp }}'
   flow_temp_in_limits: '{{ current_flow_temp <= max_flow_temp and current_flow_temp

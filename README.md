@@ -35,7 +35,7 @@ Quelle: [`blueprints/automation/pumpensteuerung.yaml`](blueprints/automation/pum
 
 ## PID-Mischkreisregelung für Kachelofen-Pufferspeicher
 
-Version 5.3 · benötigt Home Assistant 2024.6 oder neuer
+Version 5.4 · benötigt Home Assistant 2024.6 oder neuer
 
 Regelt die Vorlauftemperatur über einen Mischer-Stellmotor (AUF/ZU) per PID, mit Heizkurve, Smart Start, Sicherheitsgrenzen und Fühlerüberwachung. Arbeitet mit der Pumpensteuerung zusammen.
 
