@@ -1,10 +1,18 @@
 blueprint:
-  name: PID Mischkreisregelung für Kachelofen-Pufferspeicher v5.2
+  name: PID Mischkreisregelung für Kachelofen-Pufferspeicher v5.3
   description: 'Regelt die Vorlauftemperatur mit echter PID-Steuerung (P+I+D). Optimiert
     für Pufferspeicher-Systeme.
 
 
-    **Version:** 5.2 | **Benötigt:** 3 Number-Helper + Optional 1 Text-Helper
+    **Version:** 5.3 | **Benötigt:** 3 Number-Helper + Optional 1 Text-Helper
+
+
+    **Änderungen v5.3:**
+
+    - FIX: Notfall "Vorlauf zu heiß" fährt bei stehender Pumpe nicht mehr endlos
+    zu, wenn das Ventil schon geschlossen ist
+
+    - FIX: Frostschutz fährt nicht weiter auf, wenn das Ventil schon ganz offen ist
 
 
     **Änderungen v5.2:**
@@ -817,6 +825,11 @@ action:
         data:
           value: 'NOTFALL: Vorlauf zu heiß ({{ current_flow_temp | round(1) }}°C)
             - Ventil schließt!'
+    # Bei stehender Pumpe nur fahren, solange das Ventil nicht schon zu ist
+    # (sonst läuft der Motor endlos gegen den Anschlag, z. B. bei Wärmeleitung
+    # aus dem Puffer). Bei laufender Pumpe wird weiter geschlossen.
+    - condition: template
+      value_template: '{{ is_pump_running or current_valve_position > 0 }}'
     - service: homeassistant.turn_off
       target:
         entity_id: '{{ actuator_open }}'
@@ -850,6 +863,9 @@ action:
         data:
           value: 'NOTFALL: Frostschutz aktiv ({{ current_flow_temp | round(1) }}°C)
             - Ventil öffnet!'
+    # Nicht weiter gegen den Anschlag fahren, wenn das Ventil schon ganz offen ist.
+    - condition: template
+      value_template: '{{ current_valve_position < 100 }}'
     - service: homeassistant.turn_off
       target:
         entity_id: '{{ actuator_close }}'

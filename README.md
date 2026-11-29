@@ -25,7 +25,7 @@ Quelle: [`blueprints/automation/gang_licht_steuerung.yaml`](blueprints/automatio
 
 ## Pufferspeicher-Pumpensteuerung mit Ventilschutz
 
-Version 12.2 · benötigt Home Assistant 2024.6 oder neuer
+Version 12.3 · benötigt Home Assistant 2024.6 oder neuer
 
 Schaltet die Umwälzpumpe nach Heizbedarf der Thermostate, optional abhängig von der Puffertemperatur; mit Hysterese, Wiedereinschaltverzögerung und wöchentlichem Ventilschutz.
 
@@ -35,7 +35,7 @@ Quelle: [`blueprints/automation/pumpensteuerung.yaml`](blueprints/automation/pum
 
 ## PID-Mischkreisregelung für Kachelofen-Pufferspeicher
 
-Version 5.2 · benötigt Home Assistant 2024.6 oder neuer
+Version 5.3 · benötigt Home Assistant 2024.6 oder neuer
 
 Regelt die Vorlauftemperatur über einen Mischer-Stellmotor (AUF/ZU) per PID, mit Heizkurve, Smart Start, Sicherheitsgrenzen und Fühlerüberwachung. Arbeitet mit der Pumpensteuerung zusammen.
 

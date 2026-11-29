@@ -1,11 +1,20 @@
 blueprint:
-  name: Pufferspeicher-Pumpensteuerung mit Ventilschutz v12.2
+  name: Pufferspeicher-Pumpensteuerung mit Ventilschutz v12.3
   description: 'Steuert die Pufferspeicher-Umwälzpumpe basierend auf Thermostat-Status
     und optionaler Pufferspeicher-Temperatur.
 
 
-    **Version:** 12.2 | **Funktionen:** Hysterese, Wiedereinschaltverzögerung, Ventilschutz,
+    **Version:** 12.3 | **Funktionen:** Hysterese, Wiedereinschaltverzögerung, Ventilschutz,
     Status-Monitoring
+
+
+    **Änderungen v12.3:**
+
+    - FIX: Pumpe schaltet nach der Hysterese ab, wenn der Puffer unter die Mindesttemperatur
+    fällt, auch wenn noch Thermostate heizen
+
+    - FIX: Ein laufender Ventilschutz wird nicht mehr durch Thermostat-Wechsel oder
+    Manual Override abgebrochen
 
 
     **Änderungen v12.2:**
@@ -317,6 +326,10 @@ trigger:
   entity_id: !input buffer_temp_sensor
   above: !input min_buffer_temp
   id: buffer_warm
+- platform: numeric_state
+  entity_id: !input buffer_temp_sensor
+  below: !input min_buffer_temp
+  id: buffer_cold
 variables:
   thermostats: !input thermostats
   manual_disable: !input manual_disable
@@ -338,6 +351,13 @@ variables:
     ''heating'') | list | count > 0 }}'
   buffer_temp_ok: '{{ not has_buffer_sensor or states(buffer_temp_sensor) | float(0)
     >= min_buffer_temp }}'
+  # Restliche Laufzeit eines gerade laufenden Ventilschutzes in Sekunden (0 = keiner).
+  # Wird ein laufender Ventilschutz durch einen neuen Trigger abgebrochen (mode: restart),
+  # wartet das Ausschalten diese Zeit ab, damit der Ventilschutz vollständig läuft.
+  valve_protection_remaining: "{% set start = today_at(valve_protection_time) %}{%
+    set end = start + timedelta(minutes=valve_protection_duration | int) %}{% if is_valve_protection_day
+    and start <= now() < end %}{{ (end - now()).total_seconds() | int }}{% else %}0{%
+    endif %}"
   # Restliche Wartezeit der Wiedereinschaltverzögerung in Sekunden (0 = sofort).
   restart_wait: "{% set ids = actor_entity.entity_id | default([]) %}{% set ids = [ids]
     if ids is string else ids | list %}{% set s = states[ids[0]] if ids | count > 0
@@ -345,8 +365,8 @@ variables:
     * 60 - (now() - s.last_changed).total_seconds()] | max | int }}{% endif %}"
   status_text: "{% set heating_count = expand(thermostats) | selectattr('attributes.hvac_action',
     'eq', 'heating') | list | count %}\n{% set trigger_id = trigger.id if trigger.id
-    is defined else 'none' %}\n{% set is_ventilschutz = trigger_id == 'valve_protection'
-    and is_valve_protection_day %}\n{% set manual_on = is_state(manual_disable, 'on') %}\n{% set buffer_cold = not buffer_temp_ok %}\n\n{% if is_ventilschutz %}\n  Ventilschutz
+    is defined else 'none' %}\n{% set is_ventilschutz = (trigger_id == 'valve_protection'
+    and is_valve_protection_day) or (valve_protection_remaining | int) > 0 %}\n{% set manual_on = is_state(manual_disable, 'on') %}\n{% set buffer_cold = not buffer_temp_ok %}\n\n{% if is_ventilschutz %}\n  Ventilschutz
     läuft ({{ valve_protection_duration }} Min)\n{% elif manual_on %}\n  Manual Override
     AKTIV - Keine Automatik\n{% elif buffer_cold %}\n  Puffer zu kalt ({{ states(buffer_temp_sensor)
     | float(0) | round(1) }}°C < {{ min_buffer_temp }}°C)\n{% elif heating_count >
@@ -388,6 +408,9 @@ action:
       entity_id: !input manual_disable
       state: 'on'
     sequence:
+    # Ein laufender Ventilschutz darf auch bei Manual Override zu Ende laufen.
+    - delay:
+        seconds: '{{ valve_protection_remaining }}'
     - service: homeassistant.turn_off
       target: !input actor
     - stop: Manual Override aktiv
@@ -408,10 +431,14 @@ action:
   - condition: state
     entity_id: !input manual_disable
     state: 'off'
+  # Hysterese abwarten, mindestens aber bis ein laufender Ventilschutz fertig ist.
   - delay:
-      minutes: '{{ hysteresis_delay }}'
+      seconds: '{{ [hysteresis_delay | int * 60, valve_protection_remaining | int] |
+        max }}'
+  # Aus, wenn kein Thermostat mehr heizt ODER der Puffer zu kalt ist.
   - condition: template
-    value_template: '{{ expand(thermostats) | selectattr(''attributes.hvac_action'',
-      ''eq'', ''heating'') | list | count == 0 }}'
+    value_template: "{{ (expand(thermostats) | selectattr('attributes.hvac_action',
+      'eq', 'heating') | list | count == 0) or (has_buffer_sensor and states(buffer_temp_sensor)
+      | float(0) < min_buffer_temp) }}"
   - service: homeassistant.turn_off
     target: !input actor
