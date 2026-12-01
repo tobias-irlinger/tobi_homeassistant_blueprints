@@ -1,11 +1,17 @@
 blueprint:
-  name: Pufferspeicher-Pumpensteuerung mit Ventilschutz v12.4
+  name: Pufferspeicher-Pumpensteuerung mit Ventilschutz v12.5
   description: 'Steuert die Pufferspeicher-Umwälzpumpe basierend auf Thermostat-Status
     und optionaler Pufferspeicher-Temperatur.
 
 
-    **Version:** 12.4 | **Funktionen:** Hysterese, Wiedereinschaltverzögerung, Ventilschutz,
+    **Version:** 12.5 | **Funktionen:** Hysterese, Wiedereinschaltverzögerung, Ventilschutz,
     Nachtsperre, Status-Monitoring
+
+
+    **Änderungen v12.5:**
+
+    - FIX: Status der Nachtsperre zeigt das echte Ende (z. B. 04:30), auch wenn der
+    Zeitplan über Mitternacht in zwei Blöcke geteilt ist (bisher "bis 00:00")
 
 
     **Änderungen v12.4:**
@@ -45,7 +51,7 @@ blueprint:
   domain: automation
   author: Tobias
   homeassistant:
-    min_version: 2024.6.0
+    min_version: 2024.12.0
   input:
     grundeinstellungen:
       name: Grundeinstellungen
@@ -429,14 +435,37 @@ variables:
     is defined else 'none' %}\n{% set is_ventilschutz = (trigger_id == 'valve_protection'
     and is_valve_protection_day) or (valve_protection_remaining | int) > 0 %}\n{% set manual_on = is_state(manual_disable, 'on') %}\n{% set buffer_cold = not buffer_temp_ok %}\n\n{% if is_ventilschutz %}\n  Ventilschutz
     läuft ({{ valve_protection_duration }} Min)\n{% elif manual_on %}\n  Manual Override
-    AKTIV - Keine Automatik\n{% elif night_locked %}\n  Nachtsperre aktiv{% set ne = state_attr(night_lock_schedule,
-    'next_event') %}{% if ne %} bis {{ as_local(ne).strftime('%H:%M') }}{% endif %}{%
+    AKTIV - Keine Automatik\n{% elif night_locked %}\n  Nachtsperre aktiv{%
     if heating_count > 0 %} - {{ heating_count }} Thermostat(e) warten{% endif %}\n{% elif buffer_cold %}\n  Puffer zu kalt ({{ states(buffer_temp_sensor)
     | float(0) | round(1) }}°C < {{ min_buffer_temp }}°C)\n{% elif heating_count >
     0 %}\n  Pumpe läuft - {{ heating_count }} Thermostat(e) heizen\n{% else %}\n  Pumpe
     AUS - Kein Heizbedarf\n{% endif %}\n"
 action:
 - choose:
+  # Nachtsperre: Ende aus dem Zeitplan lesen. Ein Zeitplan kann nicht über Mitternacht
+  # laufen (22:00-24:00 + 00:00-04:30), next_event zeigt dann nur 00:00. Deshalb wird
+  # bei 00:00 der Block des Folgetags gesucht, der um 00:00 beginnt, und dessen Ende angezeigt.
+  - conditions:
+    - condition: template
+      value_template: '{{ has_status_sensor and night_locked }}'
+    sequence:
+    - service: schedule.get_schedule
+      target:
+        entity_id: '{{ night_lock_schedule }}'
+      response_variable: night_lock_plan
+      continue_on_error: true
+    - service: input_text.set_value
+      target:
+        entity_id: '{{ status_sensor }}'
+      data:
+        value: "{% set ns = namespace(until='') %}{% set ne = state_attr(night_lock_schedule,
+          'next_event') %}{% if ne %}{% set ne = as_local(ne) %}{% set ns.until = ne.strftime('%H:%M')
+          %}{% if ns.until == '00:00' and night_lock_plan is defined and night_lock_plan
+          is mapping and night_lock_plan[night_lock_schedule] is defined %}{% for b in
+          night_lock_plan[night_lock_schedule][ne.strftime('%A') | lower] | default([])
+          %}{% if (b['from'] | string)[:5] == '00:00' %}{% set ns.until = (b['to'] | string)[:5]
+          %}{% endif %}{% endfor %}{% endif %}{% endif %}{{ status_text | replace('Nachtsperre
+          aktiv', 'Nachtsperre aktiv bis ' ~ ns.until) if ns.until else status_text }}"
   - conditions:
     - condition: template
       value_template: '{{ has_status_sensor }}'
