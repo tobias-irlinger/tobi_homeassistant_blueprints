@@ -1,11 +1,18 @@
 blueprint:
-  name: Pufferspeicher-Pumpensteuerung mit Ventilschutz v12.3
+  name: Pufferspeicher-Pumpensteuerung mit Ventilschutz v12.4
   description: 'Steuert die Pufferspeicher-Umwälzpumpe basierend auf Thermostat-Status
     und optionaler Pufferspeicher-Temperatur.
 
 
-    **Version:** 12.3 | **Funktionen:** Hysterese, Wiedereinschaltverzögerung, Ventilschutz,
-    Status-Monitoring
+    **Version:** 12.4 | **Funktionen:** Hysterese, Wiedereinschaltverzögerung, Ventilschutz,
+    Nachtsperre, Status-Monitoring
+
+
+    **Änderungen v12.4:**
+
+    - NEU: Optionale Nachtsperre über einen Zeitplan-Helfer. Solange der Zeitplan
+    an ist, bleibt die Pumpe aus, außer ein Raum fällt unter die Mindest-Raumtemperatur
+    (Frost-/Auskühlschutz). Der Ventilschutz läuft trotzdem.
 
 
     **Änderungen v12.3:**
@@ -123,6 +130,40 @@ blueprint:
               min: 20.0
               max: 80.0
               step: 1.0
+              unit_of_measurement: °C
+              mode: slider
+    nachtsperre_einstellungen:
+      name: Nachtsperre
+      icon: mdi:weather-night
+      collapsed: true
+      description: "**\U0001F319 Optional: Pumpe nachts sperren**\n\nSolange der Zeitplan
+        an ist, läuft die Pumpe nicht, auch wenn ein Thermostat heizt. So läuft sie
+        nachts nicht stundenlang für ein einzelnes Thermostat mit kaum Durchfluss.\n\n•
+        **Ausnahme:** Fällt ein Raum unter die Mindest-Raumtemperatur, darf die Pumpe
+        trotzdem laufen.\n• Der Ventilschutz läuft auch während der Sperre.\n\n**Benötigt:**
+        Zeitplan-Helfer (schedule), z. B. täglich 22:00–04:30\n"
+      input:
+        night_lock_schedule:
+          name: Sperr-Zeitplan (Optional)
+          description: Zeitplan-Helfer; solange er an ist, bleibt die Pumpe aus. Leer
+            lassen = keine Nachtsperre.
+          default: []
+          selector:
+            entity:
+              domain:
+              - schedule
+              multiple: false
+              reorder: false
+        night_lock_min_room_temp:
+          name: Mindest-Raumtemperatur während der Sperre (°C)
+          description: Meldet ein Thermostat eine Raumtemperatur unter diesem Wert, wird
+            die Sperre aufgehoben.
+          default: 14
+          selector:
+            number:
+              min: 5.0
+              max: 20.0
+              step: 0.5
               unit_of_measurement: °C
               mode: slider
     ventilschutz_einstellungen:
@@ -307,7 +348,17 @@ blueprint:
               unit_of_measurement: min
               mode: slider
 mode: restart
+trigger_variables:
+  tv_thermostats: !input thermostats
+  tv_min_room_temp: !input night_lock_min_room_temp
 trigger:
+- platform: state
+  entity_id: !input night_lock_schedule
+  id: night_lock
+- platform: template
+  value_template: "{{ expand(tv_thermostats) | map(attribute='attributes.current_temperature')
+    | select('number') | select('lt', tv_min_room_temp | float) | list | count > 0 }}"
+  id: room_too_cold
 - platform: state
   entity_id: !input thermostats
   attribute: hvac_action
@@ -342,6 +393,16 @@ variables:
   actor_entity: !input actor
   buffer_temp_sensor: !input buffer_temp_sensor
   min_buffer_temp: !input min_buffer_temp
+  night_lock_schedule: !input night_lock_schedule
+  night_lock_min_room_temp: !input night_lock_min_room_temp
+  has_night_lock: '{{ night_lock_schedule is string and night_lock_schedule | length
+    > 0 }}'
+  room_too_cold: "{{ expand(thermostats) | map(attribute='attributes.current_temperature')
+    | select('number') | select('lt', night_lock_min_room_temp | float) | list | count
+    > 0 }}"
+  # Nachtsperre wirkt nur, wenn der Zeitplan an ist und kein Raum zu kalt ist.
+  night_locked: '{{ has_night_lock and is_state(night_lock_schedule, ''on'') and not
+    room_too_cold }}'
   is_valve_protection_day: '{{ now().strftime(''%a'') == valve_protection_day }}'
   is_valve_protection_trigger: '{{ trigger.id == ''valve_protection'' }}'
   has_buffer_sensor: '{{ buffer_temp_sensor is string and buffer_temp_sensor | length
@@ -368,7 +429,9 @@ variables:
     is defined else 'none' %}\n{% set is_ventilschutz = (trigger_id == 'valve_protection'
     and is_valve_protection_day) or (valve_protection_remaining | int) > 0 %}\n{% set manual_on = is_state(manual_disable, 'on') %}\n{% set buffer_cold = not buffer_temp_ok %}\n\n{% if is_ventilschutz %}\n  Ventilschutz
     läuft ({{ valve_protection_duration }} Min)\n{% elif manual_on %}\n  Manual Override
-    AKTIV - Keine Automatik\n{% elif buffer_cold %}\n  Puffer zu kalt ({{ states(buffer_temp_sensor)
+    AKTIV - Keine Automatik\n{% elif night_locked %}\n  Nachtsperre aktiv{% set ne = state_attr(night_lock_schedule,
+    'next_event') %}{% if ne %} bis {{ as_local(ne).strftime('%H:%M') }}{% endif %}{%
+    if heating_count > 0 %} - {{ heating_count }} Thermostat(e) warten{% endif %}\n{% elif buffer_cold %}\n  Puffer zu kalt ({{ states(buffer_temp_sensor)
     | float(0) | round(1) }}°C < {{ min_buffer_temp }}°C)\n{% elif heating_count >
     0 %}\n  Pumpe läuft - {{ heating_count }} Thermostat(e) heizen\n{% else %}\n  Pumpe
     AUS - Kein Heizbedarf\n{% endif %}\n"
@@ -399,7 +462,9 @@ action:
         value_template: "{{ is_state(manual_disable, 'on') or (expand(thermostats)
           | selectattr('attributes.hvac_action', 'eq', 'heating') | list | count ==
           0) or (has_buffer_sensor and states(buffer_temp_sensor) | float(0) < min_buffer_temp)
-          }}"
+          or (has_night_lock and is_state(night_lock_schedule, 'on') and not (expand(thermostats)
+          | map(attribute='attributes.current_temperature') | select('number') | select('lt',
+          night_lock_min_room_temp | float) | list | count > 0)) }}"
       then:
       - service: homeassistant.turn_off
         target: !input actor
@@ -414,6 +479,16 @@ action:
     - service: homeassistant.turn_off
       target: !input actor
     - stop: Manual Override aktiv
+  - conditions:
+    - condition: template
+      value_template: '{{ night_locked }}'
+    sequence:
+    # Nachtsperre: aus (ein laufender Ventilschutz darf zu Ende laufen).
+    - delay:
+        seconds: '{{ valve_protection_remaining }}'
+    - service: homeassistant.turn_off
+      target: !input actor
+    - stop: Nachtsperre aktiv
   - conditions:
     - condition: state
       entity_id: !input manual_disable
