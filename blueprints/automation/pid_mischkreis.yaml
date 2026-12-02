@@ -1,10 +1,18 @@
 blueprint:
-  name: PID Mischkreisregelung für Kachelofen-Pufferspeicher v5.4
+  name: PID Mischkreisregelung für Kachelofen-Pufferspeicher v5.5
   description: 'Regelt die Vorlauftemperatur mit echter PID-Steuerung (P+I+D). Optimiert
     für Pufferspeicher-Systeme.
 
 
-    **Version:** 5.4 | **Benötigt:** 3 Number-Helper + Optional 1 Text-Helper
+    **Version:** 5.5 | **Benötigt:** 3 Number-Helper + Optional 1 Text-Helper
+
+
+    **Änderungen v5.5:**
+
+    - NEU: Optionale Ventil-Begrenzung über die Mischungsrechnung (Soll - Rücklauf)
+    / (Puffer - Rücklauf) mal Sicherheitsfaktor. Bei wenig Durchfluss reißt der Regler
+    das Ventil nicht mehr ganz auf; der I-Anteil friert an der Grenze ein, über der
+    Grenze wird zugefahren. Smart Start beachtet die Grenze. Standard aus (0).
 
 
     **Änderungen v5.4:**
@@ -458,6 +466,34 @@ blueprint:
           default: true
           selector:
             boolean: {}
+        mix_limit_factor:
+          name: Ventil-Begrenzung über Mischungsrechnung (Sicherheitsfaktor)
+          description: 'Begrenzt die Ventilöffnung auf die rechnerisch nötige Mischung
+            (Soll - Rücklauf) / (Puffer - Rücklauf), multipliziert mit diesem Faktor.
+            Verhindert, dass der Regler bei wenig Durchfluss (z. B. nur ein Thermostat
+            offen) das Ventil ganz aufreißt und später heißes Wasser in den Heizkreis
+            schießt. Der I-Anteil wird an der Grenze eingefroren (Anti-Windup). Benötigt
+            den Rücklauf-Sensor. 0 = aus, typisch 120-150 %.'
+          default: 0
+          selector:
+            number:
+              min: 0.0
+              max: 300.0
+              step: 10.0
+              unit_of_measurement: '%'
+              mode: slider
+        mix_limit_min:
+          name: Mindestöffnung der Ventil-Begrenzung
+          description: Die Begrenzung geht nie unter diesen Wert, damit der Heizkreis
+            immer etwas Wärme bekommt
+          default: 20
+          selector:
+            number:
+              min: 0.0
+              max: 100.0
+              step: 5.0
+              unit_of_measurement: '%'
+              mode: slider
     erweitert:
       name: Erweiterte Einstellungen
       icon: mdi:cog-outline
@@ -573,6 +609,8 @@ variables:
   deadband: !input deadband
   return_temp_sensor: !input return_temp_sensor
   max_spread: !input max_spread
+  mix_limit_factor: !input mix_limit_factor
+  mix_limit_min: !input mix_limit_min
   has_pump_status: '{{ heating_circuit_pump_status is string and heating_circuit_pump_status
     | length > 0 }}'
   has_manual_mode: '{{ manual_mode is string and manual_mode | length > 0 }}'
@@ -635,9 +673,22 @@ variables:
   integral_sum: '{{ states(pid_integral_helper) | float(0) }}'
   last_error: '{{ states(pid_last_error_helper) | float(0) }}'
   current_valve_position: '{{ states(pid_valve_position_helper) | float(50) }}'
+  # Ventil-Begrenzung: nötige Mischung (Soll - Rücklauf) / (Puffer - Rücklauf) mal
+  # Sicherheitsfaktor, mindestens mix_limit_min. 100 = keine Begrenzung (aus, kein
+  # Rücklauffühler oder Puffer kaum wärmer als der Rücklauf).
+  mix_valve_limit: "{% if (mix_limit_factor | float(0)) > 0 and has_return_temp and
+    buffer_temp_valid and is_number(states(return_temp_sensor)) %}{% set span = current_buffer_temp
+    - current_return_temp %}{% if span > 3 %}{% set need = ((target_flow_temp | float)
+    - current_return_temp) / span * 100 %}{{ ([[need * (mix_limit_factor | float) /
+    100, mix_limit_min | float] | max, 100] | min) | round(1) }}{% else %}100{% endif
+    %}{% else %}100{% endif %}"
+  at_mix_limit: '{{ current_valve_position >= (mix_valve_limit | float) - 0.5 }}'
+  over_mix_limit: '{{ current_valve_position > (mix_valve_limit | float) + 10 }}'
   p_term: "{% if should_regulate and not in_deadband %}\n  {{ pid_kp * (error | float)
     }}\n{% else %}\n  0\n{% endif %}\n"
-  new_integral: "{% if should_regulate and not in_deadband %}\n  {% set new_int =
+  # An der Ventil-Begrenzung wird der I-Anteil beim Öffnen eingefroren (Anti-Windup).
+  new_integral: "{% if should_regulate and not in_deadband and not ((error | float)
+    > 0 and at_mix_limit) %}\n  {% set new_int =
     integral_sum + ((error | float) * (dt_minutes | float)) %}\n  {% set new_int
     = [new_int, pid_integral_max] | min %}\n  {% set new_int = [new_int, -pid_integral_max]
     | max %}\n  {{ new_int }}\n{% else %}\n  {{ integral_sum }}\n{% endif %}\n"
@@ -646,8 +697,13 @@ variables:
   d_term: "{% if should_regulate and not in_deadband and control_interval > 0 %}\n
     \ {{ pid_kd * (((error | float) - last_error) / (dt_minutes | float)) }}\n{%
     else %}\n  0\n{% endif %}\n"
-  pid_output: "{% if should_regulate and not in_deadband %}\n  {{ (p_term | float)
-    + (i_term | float) + (d_term | float) }}\n{% else %}\n  0\n{% endif %}\n"
+  # Ausgang in % Ventilweg. Über der Begrenzung wird bis zur Grenze zugefahren,
+  # beim Öffnen höchstens bis zur Grenze.
+  pid_output: "{% set raw = ((p_term | float) + (i_term | float) + (d_term | float))
+    if should_regulate and not in_deadband else 0 %}{% set lim = mix_valve_limit |
+    float %}{% if should_regulate and over_mix_limit %}{{ [raw, lim - current_valve_position]
+    | min }}{% elif raw > 0 %}{{ [[raw, lim - current_valve_position] | min, 0] | max
+    }}{% else %}{{ raw }}{% endif %}"
   actuator_time: "{% set output = pid_output | float %}\n{% if output == 0 %}\n  0\n{%
     else %}\n  {% set time = (output | abs / 100) * actuator_runtime %}\n  {% set
     time = [time, max_actuator_runtime] | min %}\n  {% if time >= min_actuator_pulse
@@ -678,10 +734,12 @@ variables:
     %}\n  Bereit (Vorlauf: {{ current_flow_temp | round(1) }}°C, Soll: {{ (target_flow_temp
     | float) | round(1) }}°C, Ventil: {{ current_valve_position | round(0) }}%)\n{%
     endif %}\n"
-  smart_start_position: "{% if enable_smart_start and pump_just_started %}\n  {% set
+  smart_start_raw: "{% if enable_smart_start and pump_just_started %}\n  {% set
     temp_diff = (target_flow_temp | float) - current_buffer_temp %}\n  {% if temp_diff
     <= 0 %}\n    20\n  {% elif temp_diff >= 20 %}\n    80\n  {% else %}\n    {{ 20
     + (temp_diff / 20 * 60) }}\n  {% endif %}\n{% else %}\n  0\n{% endif %}\n"
+  smart_start_position: "{% set r = smart_start_raw | float %}{{ ([r, mix_valve_limit
+    | float] | min) if r > 0 else 0 }}"
   smart_start_time: "{% if (smart_start_position | float) > 0 %}\n  {{ ((smart_start_position
     | float) / 100 * actuator_runtime) | int }}\n{% else %}\n  0\n{% endif %}\n"
 action:
@@ -1030,7 +1088,8 @@ action:
       target:
         entity_id: '{{ status_sensor }}'
       data:
-        value: '{{ status_text }}'
+        value: '{{ status_text | trim }}{% if (mix_valve_limit | float) < 100 %} [Grenze
+          {{ (mix_valve_limit | float) | round(0) }}%]{% endif %}'
   - choose:
     - conditions:
       - condition: template
