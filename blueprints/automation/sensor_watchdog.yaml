@@ -1,9 +1,14 @@
 # =====================================================================
 #  Sensor-Wächter (veraltete Werte)
-#  Version: 1.3.0
-#  Stand:   2026-11-29
+#  Version: 1.4.0
+#  Stand:   2026-12-15
 # ---------------------------------------------------------------------
 #  Änderungshistorie
+#  1.4.0  2026-12-15  Thermostate (climate) zählen als Lebenszeichen.
+#                     Zigbee-Thermostate wie Tuya TS0601 melden über
+#                     ihre Sensor-Entitäten (HLK-Aktion, Batterie) nur
+#                     bei einer Änderung; ein untätiges Thermostat galt
+#                     deshalb nach Stunden als stumm, obwohl es lebte.
 #  1.3.0  2026-11-29  Neu: Geräte, die nur bei Ereignissen senden
 #                     (Bewegungsmelder, Kontakte), mit eigenem
 #                     maximalem Alter. "unavailable"/"unknown" zählen
@@ -36,7 +41,7 @@ blueprint:
   name: "\U0001F4E1 Sensor-Wächter"
   description: |
     # 📡 Sensor-Wächter
-    **Version: 1.3.0** – 2026-11-29
+    **Version: 1.4.0** – 2026-12-15
 
     Meldet Geräte, die keine Daten mehr liefern – auch dann, wenn sie
     weiterhin einen plausiblen Wert anzeigen.
@@ -50,7 +55,8 @@ blueprint:
     Fehlalarm aus.
 
     **Geräte statt Entitäten:** Ein Gerät gilt als stumm, wenn **keine**
-    seiner Sensor-Entitäten innerhalb des maximalen Alters gemeldet hat.
+    seiner Sensor-, Binärsensor- oder Thermostat-Entitäten innerhalb des
+    maximalen Alters gemeldet hat.
     Es erscheint in der Meldung genau einmal, auch wenn es Temperatur,
     Feuchte und Batterie liefert.
 
@@ -103,8 +109,8 @@ blueprint:
           name: Geräte
           description: >
             Geräte, die überwacht werden sollen. Die Auswahl ist auf Geräte
-            mit Sensor-Entitäten beschränkt. Jedes Gerät wird als Ganzes
-            geprüft und in der Meldung einmal aufgeführt.
+            mit Sensor- oder Thermostat-Entitäten beschränkt. Jedes Gerät
+            wird als Ganzes geprüft und in der Meldung einmal aufgeführt.
           default: []
           selector:
             device:
@@ -113,6 +119,7 @@ blueprint:
                 - domain:
                     - sensor
                     - binary_sensor
+                    - climate
         event_devices:
           name: Geräte, die nur bei Ereignissen senden
           description: >
@@ -128,6 +135,7 @@ blueprint:
                 - domain:
                     - sensor
                     - binary_sensor
+                    - climate
         watched_labels:
           name: Labels
           description: >
@@ -153,6 +161,7 @@ blueprint:
                 - domain:
                     - sensor
                     - binary_sensor
+                    - climate
         excluded_entities:
           name: Ausgenommene Entitäten
           description: >
@@ -167,6 +176,7 @@ blueprint:
                 - domain:
                     - sensor
                     - binary_sensor
+                    - climate
     pruefung:
       name: Prüfung
       icon: mdi:timer-sand
@@ -310,7 +320,7 @@ variables:
     {% endfor %}
     {% set ns.l = ns.l + (extra_entities | list) %}
     {{ ns.l
-       | select('match', '^(sensor|binary_sensor)\\.')
+       | select('match', '^(sensor|binary_sensor|climate)\\.')
        | reject('in', excluded | list)
        | unique | list }}
 
